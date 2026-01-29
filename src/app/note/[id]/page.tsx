@@ -85,8 +85,9 @@ export default function NotePage({ params }: { params: Promise<{ id: string }> }
         }
     }
 
-    const handleSave = useCallback(async () => {
-        if (!hasChanges || !note?.can_edit) return
+    const handleSave = useCallback(async (force: boolean = false) => {
+        // Allow save if force=true (manual button click) or if hasChanges
+        if ((!hasChanges && !force) || !note?.can_edit) return
 
         setSaving(true)
         try {
@@ -276,8 +277,8 @@ export default function NotePage({ params }: { params: Promise<{ id: string }> }
                             {/* Save Button */}
                             {canEdit && (
                                 <button
-                                    onClick={handleSave}
-                                    disabled={!hasChanges || saving}
+                                    onClick={() => handleSave(true)}
+                                    disabled={saving}
                                     className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-xl font-medium hover:from-indigo-600 hover:to-purple-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                     <Save className="w-4 h-4" />

@@ -385,8 +385,13 @@ export default function RichTextEditor({
         // Initial content strategy
         content: null,
         editable: editable,
-        onUpdate: ({ editor }) => {
-            if (onChange) {
+        onUpdate: ({ editor, transaction }) => {
+            // Only trigger onChange for local edits, not remote Y.js sync
+            // Remote updates have 'y-sync$' meta set by the Collaboration extension
+            const isRemoteUpdate = transaction.getMeta('y-sync$')
+
+            if (onChange && !isRemoteUpdate) {
+                console.log('[Collab] Local change detected, triggering save')
                 onChange(editor.getJSON())
             }
         },
