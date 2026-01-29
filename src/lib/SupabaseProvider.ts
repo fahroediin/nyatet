@@ -7,9 +7,11 @@ export default class SupabaseProvider extends EventEmitter {
     public doc: Doc
     public awareness: Awareness
     public connected: boolean = false
+    public synced: boolean = false
     private channel: RealtimeChannel | null = null
     private supabase: SupabaseClient
     private config: { channel: string }
+    private syncTimeout: ReturnType<typeof setTimeout> | null = null
 
     constructor(doc: Doc, supabase: SupabaseClient, config: { channel: string }) {
         super()
@@ -18,8 +20,8 @@ export default class SupabaseProvider extends EventEmitter {
         this.config = config
         this.awareness = new Awareness(doc)
 
-        this.on('connect', this.onConnect)
-        this.on('disconnect', this.onDisconnect)
+        this.on('connect', this.onConnect.bind(this))
+        this.on('disconnect', this.onDisconnect.bind(this))
 
         // Listen to local Yjs updates and broadcast them
         this.doc.on('update', this.onDocumentUpdate.bind(this))
@@ -40,6 +42,14 @@ export default class SupabaseProvider extends EventEmitter {
             .on(REALTIME_LISTEN_TYPES.BROADCAST, { event: 'awareness' }, ({ payload }) => {
                 this.onAwareness(Uint8Array.from(payload as number[]))
             })
+            // Handle sync_request from new clients
+            .on(REALTIME_LISTEN_TYPES.BROADCAST, { event: 'sync_request' }, ({ payload }) => {
+                this.onSyncRequest(payload as { clientId: number })
+            })
+            // Handle sync_response from existing clients
+            .on(REALTIME_LISTEN_TYPES.BROADCAST, { event: 'sync_response' }, ({ payload }) => {
+                this.onSyncResponse(payload as { state: number[], clientId: number })
+            })
             .subscribe((status) => {
                 if (status === 'SUBSCRIBED') {
                     this.emit('connect', this)
@@ -51,6 +61,10 @@ export default class SupabaseProvider extends EventEmitter {
     }
 
     private disconnect() {
+        if (this.syncTimeout) {
+            clearTimeout(this.syncTimeout)
+            this.syncTimeout = null
+        }
         if (this.channel) {
             this.supabase.removeChannel(this.channel)
             this.channel = null
@@ -59,7 +73,8 @@ export default class SupabaseProvider extends EventEmitter {
 
     // Handle local Yjs update -> Broadcast
     private onDocumentUpdate(update: Uint8Array, origin: any) {
-        if (origin !== this && this.channel) {
+        // Only broadcast if synced and origin is not from remote
+        if (origin !== this && this.channel && this.synced) {
             this.channel.send({
                 type: 'broadcast',
                 event: 'message',
@@ -84,15 +99,77 @@ export default class SupabaseProvider extends EventEmitter {
 
     private onConnect() {
         this.connected = true
+
+        // Request sync from existing clients
+        if (this.channel) {
+            this.channel.send({
+                type: 'broadcast',
+                event: 'sync_request',
+                payload: { clientId: this.doc.clientID },
+            })
+        }
+
+        // Set a timeout - if no sync response is received, consider ourselves synced
+        // This handles the case where we are the first client
+        this.syncTimeout = setTimeout(() => {
+            if (!this.synced) {
+                this.synced = true
+                this.emit('synced', this)
+            }
+        }, 1000) // Wait 1 second for sync responses
+
         // Send local awareness immediately
         if (this.awareness.getLocalState() !== null) {
-            const awarenessUpdate = encodeAwarenessUpdate(this.awareness, [this.doc.clientID])
             this.onAwarenessUpdate({ added: [this.doc.clientID], updated: [], removed: [] }, this)
         }
     }
 
     private onDisconnect() {
         this.connected = false
+        this.synced = false
+    }
+
+    // Handle sync request from new client - send our full state
+    private onSyncRequest(payload: { clientId: number }) {
+        // Don't respond to our own sync request
+        if (payload.clientId === this.doc.clientID) return
+
+        // Send full state to the requesting client
+        if (this.channel && this.synced) {
+            const fullState = encodeStateAsUpdate(this.doc)
+            this.channel.send({
+                type: 'broadcast',
+                event: 'sync_response',
+                payload: {
+                    state: Array.from(fullState),
+                    clientId: this.doc.clientID
+                },
+            })
+        }
+    }
+
+    // Handle sync response from existing client - apply their state
+    private onSyncResponse(payload: { state: number[], clientId: number }) {
+        // Don't apply our own state
+        if (payload.clientId === this.doc.clientID) return
+
+        try {
+            const state = Uint8Array.from(payload.state)
+            applyUpdate(this.doc, state, this)
+
+            // Clear sync timeout and mark as synced
+            if (this.syncTimeout) {
+                clearTimeout(this.syncTimeout)
+                this.syncTimeout = null
+            }
+
+            if (!this.synced) {
+                this.synced = true
+                this.emit('synced', this)
+            }
+        } catch (err) {
+            console.error('Error applying sync response:', err)
+        }
     }
 
     // Handle incoming broadcast message (Yjs update)

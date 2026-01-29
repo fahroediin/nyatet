@@ -291,12 +291,14 @@ export default function RichTextEditor({
     const [provider, setProvider] = useState<SupabaseProvider | null>(null)
     const [ydoc, setYdoc] = useState<Y.Doc | null>(null)
     const [isConnecting, setIsConnecting] = useState(false)
+    const [isSyncing, setIsSyncing] = useState(false)
 
     // Initialize Y.js and Provider
     useEffect(() => {
         if (!noteId) return
 
         setIsConnecting(true)
+        setIsSyncing(true)
         const doc = new Y.Doc()
         setYdoc(doc)
 
@@ -307,8 +309,18 @@ export default function RichTextEditor({
         })
 
         // Listeners for connection status
-        newProvider.on('connect', () => setIsConnecting(false))
-        newProvider.on('disconnect', () => setIsConnecting(false)) // or true if we want to show error
+        newProvider.on('connect', () => {
+            console.log('[Collab] Connected to channel')
+            setIsConnecting(false)
+        })
+        newProvider.on('disconnect', () => {
+            console.log('[Collab] Disconnected from channel')
+            setIsConnecting(false)
+        })
+        newProvider.on('synced', () => {
+            console.log('[Collab] Synced with other clients')
+            setIsSyncing(false)
+        })
 
         setProvider(newProvider)
 
@@ -386,24 +398,32 @@ export default function RichTextEditor({
         },
     }, [ydoc, provider])
 
-    // Handle initial content seeding if Y.js doc is empty
+    // Handle initial content seeding only after sync is complete
     useEffect(() => {
-        if (editor && content && ydoc && provider) {
-            // Wait for a moment or until connected to check if we should seed
-            // Ideally we check if doc is empty.
+        if (!editor || !content || !ydoc || !provider) return
+
+        const seedContentIfNeeded = () => {
+            // Only seed if the Y.js doc is truly empty after receiving sync from other clients
             if (editor.isEmpty && content && Object.keys(content).length > 0) {
                 const contentData = content as any
                 const isContentEmpty = !contentData.content || contentData.content.length === 0;
                 if (!isContentEmpty) {
-                    // Check if remote has content?
-                    // With ephemeral simple provider, we don't know if remote has content until we receive update.
-                    // But if we are the first, we should seed.
-                    // If we overwrite, we might kill remote changes.
-                    // Safe approach: Only seed if we are sure?
-                    // For now: Seed if empty.
+                    // Seed with content from API since no other client had content
                     editor.commands.setContent(content)
                 }
             }
+        }
+
+        // If already synced (e.g., first client after timeout), seed immediately
+        if (provider.synced) {
+            seedContentIfNeeded()
+        } else {
+            // Wait for sync_response from other clients before deciding to seed
+            provider.once('synced', seedContentIfNeeded)
+        }
+
+        return () => {
+            provider.off('synced', seedContentIfNeeded)
         }
     }, [editor, content, ydoc, provider])
 
@@ -443,9 +463,9 @@ export default function RichTextEditor({
                 }
             `}</style>
 
-            {(isConnecting && noteId) && (
+            {((isConnecting || isSyncing) && noteId) && (
                 <div className="absolute top-0 right-0 p-2 text-xs text-gray-500 z-20 bg-white/50 dark:bg-gray-800/50 backdrop-blur rounded-bl-lg">
-                    Connecting...
+                    {isConnecting ? 'Connecting...' : 'Syncing...'}
                 </div>
             )}
 
